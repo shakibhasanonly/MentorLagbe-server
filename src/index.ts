@@ -671,6 +671,141 @@ app.post(
   },
 );
 
+// Get Student Dashboard Statistics
+app.get(
+  '/student/dashboard/stats',
+  verifyToken,
+  verifyStudent,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const studentEmail = req.user?.email;
+
+      if (!studentEmail) {
+        res.status(401).json({
+          success: false,
+          message: 'Unauthorized user',
+        });
+        return;
+      }
+
+      const applications = getDB().collection('applications');
+
+      const [totalApplications, pendingApplications, acceptedApplications] =
+        await Promise.all([
+          applications.countDocuments({ studentEmail }),
+          applications.countDocuments({ studentEmail, status: 'pending' }),
+          applications.countDocuments({ studentEmail, status: 'accepted' }),
+        ]);
+
+      res.status(200).json({
+        success: true,
+        message: 'Student statistics fetched successfully',
+        data: {
+          totalApplications,
+          pendingApplications,
+          acceptedApplications,
+        },
+      });
+    } catch (error) {
+      console.error('Failed to fetch student statistics:', error);
+
+      res.status(500).json({
+        success: false,
+        message: 'Failed to fetch student statistics',
+      });
+    }
+  },
+);
+
+// Get Applications for Logged-in Student
+app.get(
+  '/student/applications',
+  verifyToken,
+  verifyStudent,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const studentEmail = req.user?.email;
+
+      if (!studentEmail) {
+        res.status(401).json({
+          success: false,
+          message: 'Unauthorized user',
+        });
+        return;
+      }
+
+      const applications = await getDB()
+        .collection('applications')
+        .find({ studentEmail })
+        .sort({ appliedAt: -1 })
+        .toArray();
+
+      res.status(200).json({
+        success: true,
+        message: 'Your applications fetched successfully',
+        data: applications,
+      });
+    } catch (error) {
+      console.error('Failed to fetch student applications:', error);
+
+      res.status(500).json({
+        success: false,
+        message: 'Failed to fetch your applications',
+      });
+    }
+  },
+);
+
+// Cancel Pending Application (Student Only)
+app.delete(
+  '/student/applications/:id',
+  verifyToken,
+  verifyStudent,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const paramId = req.params.id;
+      const id = Array.isArray(paramId) ? paramId[0] : paramId;
+      const studentEmail = req.user?.email;
+
+      if (!studentEmail || !id || !ObjectId.isValid(id)) {
+        res.status(400).json({
+          success: false,
+          message: 'Invalid request',
+        });
+        return;
+      }
+
+      const result = await getDB()
+        .collection('applications')
+        .deleteOne({
+          _id: new ObjectId(id),
+          studentEmail,
+          status: 'pending',
+        });
+
+      if (!result.deletedCount) {
+        res.status(404).json({
+          success: false,
+          message: 'Pending application not found',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        message: 'Application cancelled successfully',
+      });
+    } catch (error) {
+      console.error('Failed to cancel application:', error);
+
+      res.status(500).json({
+        success: false,
+        message: 'Failed to cancel application',
+      });
+    }
+  },
+);
+
 // Get Applications for Logged-in Tutor
 app.get(
   '/tutor/applicants',
