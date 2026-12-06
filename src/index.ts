@@ -908,6 +908,50 @@ app.patch(
   },
 );
 
+// ========================= USER PROFILE API =========================
+
+// Get Logged-in User Profile
+app.get('/users/me', verifyToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const db = getDB();
+
+    const user = await db.collection('users').findOne(
+      { email: req.user!.email },
+      {
+        projection: {
+          name: 1,
+          email: 1,
+          role: 1,
+          plan: 1,
+          phone: 1,
+          bio: 1,
+          image: 1,
+        },
+      },
+    );
+
+    if (!user) {
+      res.status(404).json({
+        success: false,
+        message: 'User not found',
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      user,
+    });
+  } catch (error) {
+    console.error('Failed to fetch profile:', error);
+
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch profile',
+    });
+  }
+});
+
 // ========================= ADMIN APIs =========================
 
 // Get Admin Dashboard Statistics
@@ -1165,6 +1209,107 @@ app.get(
     }
   },
 );
+
+// Update Own User Profile
+app.patch('/users/me', verifyToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const { name, phone, bio, image } = req.body;
+
+    if (typeof name !== 'string' || !name.trim()) {
+      res.status(400).json({
+        success: false,
+        message: 'Name is required',
+      });
+      return;
+    }
+
+    if (name.trim().length > 100) {
+      res.status(400).json({
+        success: false,
+        message: 'Name cannot exceed 100 characters',
+      });
+      return;
+    }
+
+    if (
+      phone !== undefined &&
+      (typeof phone !== 'string' || phone.length > 30)
+    ) {
+      res.status(400).json({
+        success: false,
+        message: 'Invalid phone number',
+      });
+      return;
+    }
+
+    if (bio !== undefined && (typeof bio !== 'string' || bio.length > 500)) {
+      res.status(400).json({
+        success: false,
+        message: 'Bio cannot exceed 500 characters',
+      });
+      return;
+    }
+
+    if (image !== undefined) {
+      if (typeof image !== 'string' || image.length > 2048) {
+        res.status(400).json({
+          success: false,
+          message: 'Invalid profile image URL',
+        });
+        return;
+      }
+
+      if (image.trim()) {
+        try {
+          const imageUrl = new URL(image);
+
+          if (!['http:', 'https:'].includes(imageUrl.protocol)) {
+            throw new Error('Invalid protocol');
+          }
+        } catch {
+          res.status(400).json({
+            success: false,
+            message: 'Please provide a valid image URL',
+          });
+          return;
+        }
+      }
+    }
+
+    const updateData: Record<string, string | Date> = {
+      name: name.trim(),
+      updatedAt: new Date(),
+    };
+
+    if (phone !== undefined) updateData.phone = phone.trim();
+    if (bio !== undefined) updateData.bio = bio.trim();
+    if (image !== undefined) updateData.image = image.trim();
+
+    const result = await getDB()
+      .collection('users')
+      .updateOne({ email: req.user!.email }, { $set: updateData });
+
+    if (!result.matchedCount) {
+      res.status(404).json({
+        success: false,
+        message: 'User not found',
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Profile updated successfully',
+    });
+  } catch (error) {
+    console.error('Failed to update profile:', error);
+
+    res.status(500).json({
+      success: false,
+      message: 'Failed to update profile',
+    });
+  }
+});
 
 // Start Server
 const startServer = async () => {
