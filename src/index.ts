@@ -17,13 +17,44 @@ const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(express.json());
-
 // Server Health Check
 app.get('/', (req: Request, res: Response) => {
   res.status(200).json({
     success: true,
     message: 'MentorLagbe Server is Running!',
   });
+});
+
+// Get Public Platform Statistics
+app.get('/statistics', async (req: Request, res: Response) => {
+  try {
+    const db = getDB();
+
+    const [totalStudents, totalTutors, totalTuitions] = await Promise.all([
+      db.collection('users').countDocuments({ role: 'student' }),
+      db.collection('users').countDocuments({ role: 'tutor' }),
+      db.collection('tuitions').countDocuments({
+        approvalStatus: 'approved',
+        isActive: true,
+      }),
+    ]);
+
+    res.status(200).json({
+      success: true,
+      data: {
+        totalStudents,
+        totalTutors,
+        totalTuitions,
+      },
+    });
+  } catch (error) {
+    console.error('Failed to fetch public statistics:', error);
+
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch platform statistics',
+    });
+  }
 });
 
 // Get Approved and Active Tuitions with Search and Filters
