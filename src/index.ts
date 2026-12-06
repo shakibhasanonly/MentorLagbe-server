@@ -184,20 +184,29 @@ app.post(
         return;
       }
 
-      const requiredStrings = [
-        title,
-        subject,
-        classLevel,
-        location,
-        bannerImage,
-        description,
-      ];
+      const validModes = ['Online', 'Offline', 'Both'];
+      const requiresLocation = mode === 'Offline' || mode === 'Both';
+
+      const validStrings =
+        typeof title === 'string' &&
+        title.trim().length > 0 &&
+        typeof subject === 'string' &&
+        subject.trim().length > 0 &&
+        typeof classLevel === 'string' &&
+        classLevel.trim().length > 0 &&
+        typeof bannerImage === 'string' &&
+        bannerImage.trim().length > 0 &&
+        typeof description === 'string' &&
+        description.trim().length > 0;
+
+      const validLocation =
+        !requiresLocation ||
+        (typeof location === 'string' && location.trim().length > 0);
 
       if (
-        !requiredStrings.every(
-          value => typeof value === 'string' && value.trim().length > 0,
-        ) ||
-        !['Online', 'Offline'].includes(mode) ||
+        !validStrings ||
+        !validModes.includes(mode) ||
+        !validLocation ||
         !Number.isFinite(Number(monthlyFee)) ||
         Number(monthlyFee) <= 0 ||
         !Number.isInteger(Number(daysPerWeek)) ||
@@ -213,9 +222,7 @@ app.post(
 
       const db = getDB();
 
-      const user = await db.collection('users').findOne({
-        email: tutorEmail,
-      });
+      const user = await db.collection('users').findOne({ email: tutorEmail });
 
       if (!user) {
         res.status(404).json({
@@ -244,7 +251,7 @@ app.post(
         subject: subject.trim(),
         classLevel: classLevel.trim(),
         mode,
-        location: location.trim(),
+        location: requiresLocation ? location.trim() : '',
         monthlyFee: Number(monthlyFee),
         daysPerWeek: Number(daysPerWeek),
         bannerImage: bannerImage.trim(),
@@ -336,6 +343,23 @@ app.patch(
         return;
       }
 
+      const db = getDB();
+      const tuitions = db.collection('tuitions');
+
+      // Find tuition owned by the logged-in tutor
+      const existingTuition = await tuitions.findOne({
+        _id: new ObjectId(id),
+        tutorEmail,
+      });
+
+      if (!existingTuition) {
+        res.status(404).json({
+          success: false,
+          message: 'Tuition not found',
+        });
+        return;
+      }
+
       const allowedFields = [
         'title',
         'subject',
@@ -365,10 +389,15 @@ app.patch(
         return;
       }
 
-      if (
-        updates.mode !== undefined &&
-        !['Online', 'Offline'].includes(String(updates.mode))
-      ) {
+      // Validate tuition mode
+      const validModes = ['Online', 'Offline', 'Both'];
+
+      const effectiveMode =
+        updates.mode !== undefined
+          ? String(updates.mode)
+          : String(existingTuition.mode);
+
+      if (!validModes.includes(effectiveMode)) {
         res.status(400).json({
           success: false,
           message: 'Invalid tuition mode',
@@ -376,6 +405,7 @@ app.patch(
         return;
       }
 
+      // Validate monthly fee
       if (
         updates.monthlyFee !== undefined &&
         (!Number.isFinite(Number(updates.monthlyFee)) ||
@@ -388,6 +418,7 @@ app.patch(
         return;
       }
 
+      // Validate days per week
       if (
         updates.daysPerWeek !== undefined &&
         (!Number.isInteger(Number(updates.daysPerWeek)) ||
@@ -401,6 +432,7 @@ app.patch(
         return;
       }
 
+      // Validate active status
       if (
         updates.isActive !== undefined &&
         typeof updates.isActive !== 'boolean'
@@ -412,11 +444,11 @@ app.patch(
         return;
       }
 
+      // Validate required text fields
       const stringFields = [
         'title',
         'subject',
         'classLevel',
-        'location',
         'bannerImage',
         'description',
       ];
@@ -438,6 +470,30 @@ app.patch(
         }
       }
 
+      // Online tuition does not require a location
+      const requiresLocation =
+        effectiveMode === 'Offline' || effectiveMode === 'Both';
+
+      const location =
+        updates.location !== undefined
+          ? updates.location
+          : existingTuition.location;
+
+      if (requiresLocation) {
+        if (typeof location !== 'string' || !location.trim()) {
+          res.status(400).json({
+            success: false,
+            message: 'Location is required for Offline or Both mode',
+          });
+          return;
+        }
+
+        updates.location = location.trim();
+      } else {
+        updates.location = '';
+      }
+
+      // Convert numeric values
       if (updates.monthlyFee !== undefined) {
         updates.monthlyFee = Number(updates.monthlyFee);
       }
@@ -446,17 +502,15 @@ app.patch(
         updates.daysPerWeek = Number(updates.daysPerWeek);
       }
 
-      const result = await getDB()
-        .collection('tuitions')
-        .updateOne(
-          {
-            _id: new ObjectId(id),
-            tutorEmail,
-          },
-          {
-            $set: updates,
-          },
-        );
+      const result = await tuitions.updateOne(
+        {
+          _id: new ObjectId(id),
+          tutorEmail,
+        },
+        {
+          $set: updates,
+        },
+      );
 
       if (!result.matchedCount) {
         res.status(404).json({
