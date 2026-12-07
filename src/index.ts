@@ -2,8 +2,10 @@ import 'dotenv/config';
 import express, { Request, Response } from 'express';
 import cors from 'cors';
 import { ObjectId } from 'mongodb';
+import Stripe from 'stripe';
 
 import { connectDB, getDB } from './config/db';
+import { stripe } from './config/stripe';
 import {
   AuthRequest,
   verifyToken,
@@ -15,8 +17,262 @@ import {
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Stripe Webhook
+app.post(
+  '/payments/webhook',
+  express.raw({ type: 'application/json' }),
+  async (req: Request, res: Response): Promise<void> => {
+    const signature = req.headers['stripe-signature'];
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+
+    if (!signature || !webhookSecret) {
+      res.status(400).json({
+        success: false,
+        message: 'Stripe webhook configuration is missing',
+      });
+      return;
+    }
+
+    try {
+      const event = stripe.webhooks.constructEvent(
+        req.body,
+        signature,
+        webhookSecret,
+      );
+
+      if (event.type === 'checkout.session.completed') {
+        const session = event.data.object as Stripe.Checkout.Session;
+
+        if (session.mode === 'subscription') {
+          const userEmail =
+            session.metadata?.userEmail || session.customer_details?.email;
+
+          if (userEmail) {
+            const db = getDB();
+            const usersCollection = db.collection('users');
+            const paymentsCollection = db.collection('payments');
+
+            const user = await usersCollection.findOne({
+              email: userEmail,
+            });
+
+            if (user) {
+              await usersCollection.updateOne(
+                { email: userEmail },
+                {
+                  $set: {
+                    plan: 'pro',
+                    stripeCustomerId: session.customer?.toString(),
+                    stripeSubscriptionId: session.subscription?.toString(),
+                    planUpdatedAt: new Date(),
+                  },
+                },
+              );
+
+              const existingPayment = await paymentsCollection.findOne({
+                stripeSessionId: session.id,
+              });
+
+              if (!existingPayment) {
+                await paymentsCollection.insertOne({
+                  userEmail,
+                  userName: user.name,
+                  userRole: user.role,
+                  planName: session.metadata?.planName || `${user.role} Pro`,
+                  amount: (session.amount_total || 0) / 100,
+                  currency: (session.currency || 'usd').toUpperCase(),
+                  transactionId: session.subscription?.toString() || session.id,
+                  stripeSessionId: session.id,
+                  paymentStatus: 'paid',
+                  paidAt: new Date(),
+                });
+              }
+            }
+          }
+        }
+      }
+
+      res.status(200).json({ received: true });
+    } catch (error) {
+      console.error('Stripe webhook error:', error);
+
+      res.status(400).json({
+        success: false,
+        message: 'Webhook signature verification failed',
+      });
+    }
+  },
+);
+
 app.use(cors());
 app.use(express.json());
+
+// Create Stripe Subscription Checkout Session
+app.post(
+  '/payments/create-checkout-session',
+  verifyToken,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const email = req.user?.email;
+
+      if (!email) {
+        res.status(401).json({
+          success: false,
+          message: 'Unauthorized user',
+        });
+        return;
+      }
+
+      const db = getDB();
+      const users = db.collection('users');
+      const user = await users.findOne({ email });
+
+      if (!user) {
+        res.status(404).json({
+          success: false,
+          message: 'User not found',
+        });
+        return;
+      }
+
+      if (!['student', 'tutor'].includes(user.role)) {
+        res.status(403).json({
+          success: false,
+          message: 'Only students and tutors can upgrade to Pro',
+        });
+        return;
+      }
+
+      if (user.plan === 'pro') {
+        res.status(400).json({
+          success: false,
+          message: 'You already have a Pro plan',
+        });
+        return;
+      }
+
+      const priceId =
+        user.role === 'student'
+          ? process.env.STRIPE_STUDENT_PRICE_ID
+          : process.env.STRIPE_TUTOR_PRICE_ID;
+
+      if (!priceId) {
+        res.status(500).json({
+          success: false,
+          message: 'Stripe price configuration is missing',
+        });
+        return;
+      }
+
+      const clientUrl = process.env.CLIENT_URL || 'http://localhost:3000';
+
+      const planName = user.role === 'student' ? 'Student Pro' : 'Tutor Pro';
+
+      const checkoutSession = await stripe.checkout.sessions.create({
+        mode: 'subscription',
+        line_items: [
+          {
+            price: priceId,
+            quantity: 1,
+          },
+        ],
+        customer_email: email,
+        client_reference_id: user._id.toString(),
+        metadata: {
+          userEmail: email,
+          userRole: user.role,
+          planName,
+        },
+        subscription_data: {
+          metadata: {
+            userEmail: email,
+            userRole: user.role,
+            planName,
+          },
+        },
+        success_url: `${clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${clientUrl}/payment/cancel`,
+      });
+
+      res.status(200).json({
+        success: true,
+        message: 'Checkout session created successfully',
+        url: checkoutSession.url,
+      });
+    } catch (error) {
+      console.error('Failed to create Stripe checkout session:', error);
+
+      res.status(500).json({
+        success: false,
+        message: 'Failed to create checkout session',
+      });
+    }
+  },
+);
+
+// Verify Stripe Subscription Payment
+app.get(
+  '/payments/verify-session',
+  verifyToken,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const email = req.user?.email;
+      const sessionId = String(req.query.session_id || '');
+
+      if (!email) {
+        res.status(401).json({
+          success: false,
+          message: 'Unauthorized user',
+        });
+        return;
+      }
+
+      if (!sessionId) {
+        res.status(400).json({
+          success: false,
+          message: 'Stripe session ID is required',
+        });
+        return;
+      }
+
+      const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+      if (session.metadata?.userEmail !== email) {
+        res.status(403).json({
+          success: false,
+          message: 'This payment session does not belong to you',
+        });
+        return;
+      }
+
+      if (
+        session.mode !== 'subscription' ||
+        !['paid', 'no_payment_required'].includes(session.payment_status)
+      ) {
+        res.status(400).json({
+          success: false,
+          paid: false,
+          message: 'Payment is not completed',
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        paid: true,
+        planName: session.metadata?.planName || 'Pro',
+        message: 'Payment verified successfully',
+      });
+    } catch (error) {
+      console.error('Payment verification failed:', error);
+
+      res.status(500).json({
+        success: false,
+        message: 'Failed to verify payment',
+      });
+    }
+  },
+);
 // Server Health Check
 app.get('/', (req: Request, res: Response) => {
   res.status(200).json({
@@ -184,8 +440,8 @@ app.post(
         return;
       }
 
-      const validModes = ['Online', 'Offline', 'Both'];
-      const requiresLocation = mode === 'Offline' || mode === 'Both';
+      const validModes = ['Online', 'Offline'];
+      const requiresLocation = mode === 'Offline';
 
       const validStrings =
         typeof title === 'string' &&
@@ -390,7 +646,7 @@ app.patch(
       }
 
       // Validate tuition mode
-      const validModes = ['Online', 'Offline', 'Both'];
+      const validModes = ['Online', 'Offline'];
 
       const effectiveMode =
         updates.mode !== undefined
@@ -471,8 +727,7 @@ app.patch(
       }
 
       // Online tuition does not require a location
-      const requiresLocation =
-        effectiveMode === 'Offline' || effectiveMode === 'Both';
+      const requiresLocation = effectiveMode === 'Offline';
 
       const location =
         updates.location !== undefined
@@ -483,7 +738,7 @@ app.patch(
         if (typeof location !== 'string' || !location.trim()) {
           res.status(400).json({
             success: false,
-            message: 'Location is required for Offline or Both mode',
+            message: 'Location is required for Offline mode',
           });
           return;
         }
