@@ -337,7 +337,21 @@ app.get('/tuitions', async (req: Request, res: Response) => {
     }
 
     if (subject) filters.subject = subject;
-    if (classLevel) filters.classLevel = classLevel;
+
+    if (classLevel) {
+      const classRanges: Record<string, string[]> = {
+        'Class 1-5': ['Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5'],
+        'Class 6-8': ['Class 6', 'Class 7', 'Class 8'],
+        'Class 9-10': ['Class 9', 'Class 10'],
+      };
+
+      if (classRanges[classLevel]) {
+        filters.classLevel = { $in: classRanges[classLevel] };
+      } else {
+        filters.classLevel = classLevel;
+      }
+    }
+
     if (mode) filters.mode = mode;
 
     let query = getDB()
