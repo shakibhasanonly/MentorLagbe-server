@@ -43,7 +43,10 @@ app.post(
       if (event.type === 'checkout.session.completed') {
         const session = event.data.object as Stripe.Checkout.Session;
 
-        if (session.mode === 'subscription') {
+        if (
+          session.mode === 'subscription' &&
+          ['paid', 'no_payment_required'].includes(session.payment_status)
+        ) {
           const userEmail =
             session.metadata?.userEmail || session.customer_details?.email;
 
@@ -995,6 +998,7 @@ app.post(
         subject: tuition.subject,
         monthlyFee: tuition.monthlyFee,
         tutorEmail: tuition.tutorEmail,
+        tutorName: tuition.tutorName || 'Tutor',
         studentName: student.name || 'Student',
         studentEmail,
         studentPhone: studentPhone.trim(),
