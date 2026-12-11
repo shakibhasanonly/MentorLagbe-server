@@ -316,14 +316,20 @@ app.get('/statistics', async (req: Request, res: Response) => {
   }
 });
 
-// Get Approved and Active Tuitions with Search and Filters
+// Get Approved and Active Tuitions with Search, Filters and Pagination
 app.get('/tuitions', async (req: Request, res: Response) => {
   try {
     const search = String(req.query.search || '').trim();
     const subject = String(req.query.subject || '').trim();
     const classLevel = String(req.query.classLevel || '').trim();
     const mode = String(req.query.mode || '').trim();
-    const limit = Number(req.query.limit);
+
+    const requestedPage = Number(req.query.page) || 1;
+    const requestedLimit = Number(req.query.limit) || 6;
+
+    const page = Math.max(1, Math.floor(requestedPage));
+    const limit = Math.min(50, Math.max(1, Math.floor(requestedLimit)));
+    const skip = (page - 1) * limit;
 
     const filters: Record<string, unknown> = {
       approvalStatus: 'approved',
@@ -357,21 +363,28 @@ app.get('/tuitions', async (req: Request, res: Response) => {
 
     if (mode) filters.mode = mode;
 
-    let query = getDB()
-      .collection('tuitions')
+    const collection = getDB().collection('tuitions');
+
+    const totalTuitions = await collection.countDocuments(filters);
+    const totalPages = Math.ceil(totalTuitions / limit);
+
+    const tuitions = await collection
       .find(filters)
-      .sort({ createdAt: -1 });
-
-    if (Number.isInteger(limit) && limit > 0) {
-      query = query.limit(Math.min(limit, 50));
-    }
-
-    const tuitions = await query.toArray();
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .toArray();
 
     res.status(200).json({
       success: true,
       message: 'Tuitions fetched successfully',
       data: tuitions,
+      pagination: {
+        currentPage: page,
+        totalPages,
+        totalTuitions,
+        limit,
+      },
     });
   } catch (error) {
     console.error('Failed to fetch tuitions:', error);
