@@ -1,10 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { getDB } from '../config/db';
 
 const AUTH_URL = process.env.BETTER_AUTH_URL || 'http://localhost:3000';
-
-const JWKS = createRemoteJWKSet(new URL(`${AUTH_URL}/api/auth/jwks`));
 
 export interface AuthRequest extends Request {
   user?: {
@@ -32,6 +29,10 @@ export const verifyToken = async (
     }
 
     const token = authHeader.split(' ')[1];
+
+    const { createRemoteJWKSet, jwtVerify } = await import('jose');
+
+    const JWKS = createRemoteJWKSet(new URL(`${AUTH_URL}/api/auth/jwks`));
 
     const { payload } = await jwtVerify(token, JWKS, {
       issuer: AUTH_URL,
